@@ -1,0 +1,21 @@
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y \
+    build-essential \
+    cmake \
+    gcc \
+    make \
+    git \
+    valgrind \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build
+COPY . /build/
+
+RUN mkdir -p build && cd build && \
+    cmake .. -DSP_ENABLE_TESTS=ON -DCMAKE_BUILD_TYPE=Debug && \
+    make -j$(nproc)
+
+CMD ["ctest", "--output-on-failure", "--test-dir", "build"]

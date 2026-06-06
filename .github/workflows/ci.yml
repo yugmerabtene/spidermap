@@ -1,0 +1,127 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop, "release/**"]
+  pull_request:
+    branches: [main, develop]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+        compiler: [gcc, clang]
+    runs-on: ${{ matrix.os }}
+    name: Linux (${{ matrix.os }}, ${{ matrix.compiler }})
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake build-essential valgrind lcov
+      - name: Configure
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER=${{ matrix.compiler }} \
+            -DSP_ENABLE_TESTS=ON \
+            -DCMAKE_C_FLAGS="--coverage -fprofile-arcs -ftest-coverage"
+      - name: Build
+        run: cmake --build build -j$(nproc)
+      - name: Run tests
+        run: |
+          cd build
+          ctest --output-on-failure --timeout 60
+      - name: Valgrind memory check
+        run: |
+          cd build
+          valgrind --leak-check=full --error-exitcode=1 --show-leak-kinds=definite \
+            --track-origins=yes ./tests/unit/test_packet 2>&1 | tee valgrind.log
+          valgrind --leak-check=full --error-exitcode=1 --show-leak-kinds=definite \
+            --track-origins=yes ./tests/unit/test_scanner 2>&1 | tee -a valgrind.log
+      - name: Generate coverage
+        if: matrix.compiler == 'gcc' && matrix.os == 'ubuntu-24.04'
+        run: |
+          cd build
+          lcov --capture --directory . --output-file coverage.info \
+            --ignore-errors mismatch
+          lcov --remove coverage.info '/usr/*' '*/tests/*' \
+            --output-file coverage.info --ignore-errors unused
+          lcov --list coverage.info
+      - name: Upload coverage to Codecov
+        if: matrix.compiler == 'gcc' && matrix.os == 'ubuntu-24.04'
+        uses: codecov/codecov-action@v4
+        with:
+          files: build/coverage.info
+          flags: unittests
+          fail_ci_if_error: false
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+      - name: Upload valgrind results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: valgrind-${{ matrix.os }}-${{ matrix.compiler }}
+          path: build/valgrind.log
+
+  build-macos:
+    runs-on: macos-latest
+    name: macOS (latest, clang)
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: brew install cmake
+      - name: Configure
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER=clang \
+            -DSP_ENABLE_TESTS=ON
+      - name: Build
+        run: cmake --build build -j$(sysctl -n hw.ncpu)
+      - name: Run tests
+        run: |
+          cd build
+          ctest --output-on-failure --timeout 60
+
+  format-check:
+    runs-on: ubuntu-24.04
+    name: Code formatting (clang-format)
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang-format
+        run: sudo apt-get update && sudo apt-get install -y clang-format
+      - name: Check formatting
+        run: |
+          find src include tests -name '*.c' -o -name '*.h' | while read f; do
+            if ! diff -u "$f" <(clang-format "$f"); then
+              echo "FAIL: $f is not properly formatted"
+              exit 1
+            fi
+          done
+          echo "All files properly formatted."
+
+  build-release:
+    runs-on: ubuntu-24.04
+    name: Release build verification
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake build-essential
+      - name: Configure (Release)
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSP_ENABLE_TESTS=OFF
+      - name: Build
+        run: cmake --build build -j$(nproc)
+      - name: Verify binary
+        run: |
+          ./build/spidermap --version
+          file build/spidermap
