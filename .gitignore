@@ -7,7 +7,7 @@ cmake-build-*/
 *.dylib
 *.exe
 *.dll
-spidermap
+/spidermap
 compile_commands.json
 .cache/
 *.swp
